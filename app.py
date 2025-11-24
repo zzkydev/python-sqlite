@@ -5,6 +5,18 @@ import sqlite3
 from functools import wraps
 import html
 import os
+import time                                  # HYDRA-PROTECTION: delay brute force
+from datetime import datetime, timedelta      # HYDRA-PROTECTION: lockout brute force
+from werkzeug.security import check_password_hash, generate_password_hash
+
+
+# HYDRA-PROTECTION: tracking gagal login per IP
+failed_attempts = {}
+lock_until = {}
+
+# HYDRA-PROTECTION: rate limiter untuk memblokir brute force
+from flask_limiter import Limiter
+from flask_limiter.util import get_remote_address
 
 app = Flask(__name__)
 app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///students.db'
@@ -12,9 +24,19 @@ app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
 app.config['SECRET_KEY'] = 'your-secret-key-change-this-in-production'
 db = SQLAlchemy(app)
 
+# HYDRA-PROTECTION: setup limiter
+limiter = Limiter(
+    get_remote_address,
+    app=app,
+    default_limits=[]
+)
+
 # Login credentials (hardcoded sederhana)
+# ADMIN_USERNAME = 'admin'
+# ADMIN_PASSWORD = 'admin123'
+# >>> HYDRA-PROTECTION: password sekarang disimpan sebagai hash
 ADMIN_USERNAME = 'admin'
-ADMIN_PASSWORD = 'admin123'
+ADMIN_PASSWORD_HASH = generate_password_hash("admin123")
 
 # Decorator untuk memproteksi route
 def login_required(f):
@@ -33,19 +55,53 @@ class Student(db.Model):
 
     def __repr__(self):
         return f'<Student {self.name}>'
+#Login
+# @app.route('/login', methods=['GET', 'POST'])
+# def login():
+#     if request.method == 'POST':
+#         username = request.form['username']
+#         password = request.form['password']
 
+#         if username == ADMIN_USERNAME and password == ADMIN_PASSWORD:
+#             session['logged_in'] = True
+#             session['username'] = username
+#             return redirect(url_for('index'))
+#         else:
+#             return render_template('login.html', error='Username atau password salah')
+
+#     return render_template('login.html')
 @app.route('/login', methods=['GET', 'POST'])
+@limiter.limit("5 per minute")     # HYDRA-PROTECTION: limit request
 def login():
+    ip = request.remote_addr       # HYDRA-PROTECTION: identifikasi IP penyerang
+
+    # HYDRA-PROTECTION: IP lockout sementara
+    if ip in lock_until and datetime.now() < lock_until[ip]:
+        return "Terlalu banyak percobaan gagal. Coba lagi nanti.", 403
+
     if request.method == 'POST':
         username = request.form['username']
         password = request.form['password']
 
-        if username == ADMIN_USERNAME and password == ADMIN_PASSWORD:
+        # HYDRA-PROTECTION: verifikasi password hash
+        if username == ADMIN_USERNAME and check_password_hash(ADMIN_PASSWORD_HASH, password):
+            failed_attempts[ip] = 0      # >>> HYDRA-PROTECTION: reset attempt
             session['logged_in'] = True
             session['username'] = username
             return redirect(url_for('index'))
-        else:
-            return render_template('login.html', error='Username atau password salah')
+
+        # HYDRA-PROTECTION: tambah hitungan gagal
+        failed_attempts[ip] = failed_attempts.get(ip, 0) + 1
+
+        # HYDRA-PROTECTION: delay 1.5 detik agar Hydra lambat
+        time.sleep(1.5)
+
+        # HYDRA-PROTECTION: lock IP selama 5 menit jika gagal 5x
+        if failed_attempts[ip] >= 5:
+            lock_until[ip] = datetime.now() + timedelta(minutes=5)
+            return "Terlalu banyak percobaan. IP dikunci 5 menit.", 403
+
+        return render_template('login.html', error="Username atau password salah")
 
     return render_template('login.html')
 
@@ -83,28 +139,7 @@ def add_student():
     connection.commit()
     connection.close()
     return redirect(url_for('index'))
-  
-@app.route('/add', methods=['POST'])
-@login_required
-def add_student():
-    name = html.escape(request.form['name'])
-    age = request.form['age']
-    grade = html.escape(request.form['grade'])
-    
-    # KODE BARU YANG AMAN: Menggunakan parameterized query
-    connection = sqlite3.connect('instance/students.db')
-    cursor = connection.cursor()
-    
-    query = "INSERT INTO student (name, age, grade) VALUES (?, ?, ?)"
-    cursor.execute(query, (name, age, grade))
-    
-    connection.commit()
-    connection.close()
-    return redirect(url_for('index'))
-
-
-
-
+ 
 # code sebelumnya (bisa di sqli via url)
 # @app.route('/delete/<string:id>')
 # @login_required
